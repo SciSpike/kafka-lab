@@ -127,10 +127,37 @@ docker exec broker kafka-console-consumer --bootstrap-server :9092 --topic catal
   --from-beginning --property print.key=true --timeout-ms 5000
 ```
 
-After compaction, **`sku1` is gone completely** — not just its old values, but the key itself. A
-consumer rebuilding state from this topic will never see `sku1`, exactly as if a row were deleted
-from a table. (A brief window exists where the tombstone itself is still visible — `delete.retention.ms`
-controls how long — so downstream consumers get a chance to observe the delete before it's cleaned up.)
+**A tombstone deletes a key in two stages — don't be surprised by the first one.** The very next
+read will almost certainly show `sku1` with a **null value**:
+
+```
+sku1                <- value is now null: this is the tombstone (expected!)
+sku2   price-21
+sku9   tick-1
+sku9   tick-2
+sku9   tick-3
+```
+
+That `sku1` line with no value is **not a bug** — it's the tombstone record itself. Compaction has
+already thrown away `sku1`'s old value (`price-12` is gone), but it keeps the *delete record* around
+for a grace period (`delete.retention.ms`) so that consumers rebuilding state get a chance to
+**observe the delete** rather than have the key silently vanish. A null value is exactly how a delete
+is represented — "this key no longer exists".
+
+Keep nudging and re-reading. After the grace period plus one more compaction cycle, the tombstone
+itself is removed and **`sku1` disappears entirely** — not just its value, but the key:
+
+```
+sku2   price-21
+sku9   tick-1
+sku9   tick-2
+sku9   tick-3
+```
+
+A consumer rebuilding state from this topic will now never see `sku1`, exactly as if a row were
+deleted from a table. (This second stage is timing-dependent and may take several nudge rounds with
+these aggressive settings — the `sku1 → null` stage is the one you're guaranteed to see, and it's the
+real lesson: **in Kafka, a delete is a record with a null value, not the absence of a record**.)
 
 ## Discussion
 
